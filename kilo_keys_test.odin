@@ -37,7 +37,8 @@ test_key_arrows_csi :: proc(t: ^testing.T) {
 		{{0x1b, '[', 'D'}, .Arrow_Left},
 	}
 	for c in cases {
-		key, ok := key_from_bytes(c.seq[:])
+		seq := c.seq
+		key, ok := key_from_bytes(seq[:])
 		testing.expect(t, ok, "an arrow key should produce a Key_Event")
 		ek, is_ek := key.(Editor_Key)
 		testing.expect(t, is_ek && ek == c.expected, "wrong arrow key")
@@ -75,7 +76,8 @@ test_key_tilde_variants :: proc(t: ^testing.T) {
 		{{0x1b, '[', '6', '~'}, .Page_Down},
 	}
 	for c in cases {
-		key, ok := key_from_bytes(c.seq[:])
+		seq := c.seq
+		key, ok := key_from_bytes(seq[:])
 		testing.expect(t, ok, "a tilde-terminated sequence should produce a Key_Event")
 		ek, is_ek := key.(Editor_Key)
 		testing.expect(t, is_ek && ek == c.expected, "wrong value for a tilde-terminated sequence")
@@ -99,7 +101,8 @@ test_key_ss3_variants :: proc(t: ^testing.T) {
 		{{0x1b, 'O', 'F'}, .End_Key},
 	}
 	for c in cases {
-		key, ok := key_from_bytes(c.seq[:])
+		seq := c.seq
+		key, ok := key_from_bytes(seq[:])
 		testing.expect(t, ok, "an SS3 sequence should produce a Key_Event")
 		ek, is_ek := key.(Editor_Key)
 		testing.expect(t, is_ek && ek == c.expected, "wrong value for an SS3 sequence")
