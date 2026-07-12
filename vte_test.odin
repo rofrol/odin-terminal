@@ -50,7 +50,8 @@ test_home_with_param :: proc(t: ^testing.T) {
 	testing.expect(t, ok, "action should be CSI_Dispatch")
 	testing.expect(t, csi.final == '~', "final should be '~'")
 	testing.expect(t, csi.param_count == 1, "should have 1 parameter")
-	testing.expect(t, csi.params[0] == 1, "parameter should be 1")
+	testing.expect(t, param_value(csi.params[0]) == 1, "parameter should be 1")
+	testing.expect(t, csi.params[0].count == 1, "parameter should have exactly 1 sub-value")
 }
 
 @(test)
@@ -61,7 +62,7 @@ test_delete_key :: proc(t: ^testing.T) {
 
 	csi, ok := actions[0].(CSI_Dispatch)
 	testing.expect(t, ok, "action should be CSI_Dispatch")
-	testing.expect(t, csi.params[0] == 3, "parameter should be 3")
+	testing.expect(t, param_value(csi.params[0]) == 3, "parameter should be 3")
 }
 
 @(test)
@@ -74,8 +75,8 @@ test_multiple_params_kitty :: proc(t: ^testing.T) {
 	testing.expect(t, ok, "action should be CSI_Dispatch")
 	testing.expect(t, csi.final == 'u', "final should be 'u'")
 	testing.expect(t, csi.param_count == 2, "should have 2 parameters")
-	testing.expect(t, csi.params[0] == 8, "first parameter is 8")
-	testing.expect(t, csi.params[1] == 2, "second parameter is 2")
+	testing.expect(t, param_value(csi.params[0]) == 8, "first parameter is 8")
+	testing.expect(t, param_value(csi.params[1]) == 2, "second parameter is 2")
 }
 
 @(test)
@@ -87,8 +88,8 @@ test_cursor_position_report :: proc(t: ^testing.T) {
 
 	csi, ok := actions[0].(CSI_Dispatch)
 	testing.expect(t, ok, "action should be CSI_Dispatch")
-	testing.expect(t, csi.params[0] == 24, "rows: 24")
-	testing.expect(t, csi.params[1] == 80, "columns: 80")
+	testing.expect(t, param_value(csi.params[0]) == 24, "rows: 24")
+	testing.expect(t, param_value(csi.params[1]) == 80, "columns: 80")
 }
 
 @(test)
@@ -178,7 +179,7 @@ test_dec_private_mode :: proc(t: ^testing.T) {
 	testing.expect(t, ok, "action should be CSI_Dispatch")
 	testing.expect(t, csi.final == 'h', "final should be 'h'")
 	testing.expect(t, csi.inter_count == 1 && csi.intermediates[0] == '?', "intermediate should be '?'")
-	testing.expect(t, csi.params[0] == 25, "parameter should be 25")
+	testing.expect(t, param_value(csi.params[0]) == 25, "parameter should be 25")
 }
 
 @(test)
@@ -193,7 +194,7 @@ test_dcs_full_sequence :: proc(t: ^testing.T) {
 	hook, ok0 := actions[0].(DCS_Hook)
 	testing.expect(t, ok0, "first action is DCS_Hook")
 	testing.expect(t, hook.final == 'r', "hook's final is 'r'")
-	testing.expect(t, hook.param_count == 1 && hook.params[0] == 1, "hook's parameter is 1")
+	testing.expect(t, hook.param_count == 1 && param_value(hook.params[0]) == 1, "hook's parameter is 1")
 	testing.expect(t, hook.inter_count == 1 && hook.intermediates[0] == '$', "hook's intermediate is '$'")
 
 	expected := []u8{'d', 'a', 't', 'a'}
@@ -228,4 +229,111 @@ test_sos_pm_apc_is_swallowed :: proc(t: ^testing.T) {
 	defer delete(actions)
 
 	testing.expect(t, len(actions) == 0, "APC should not produce any action")
+}
+
+// -- Sub-parameter tests (CSI ':' vs ';') -----------------------------------
+//
+// These cover the fix for treating ':' the same as ';': ':' must stay
+// WITHIN the current top-level parameter (adding a sub-value), while
+// ';' must close it and start a new one. This distinction matters for
+// protocols like the Kitty Keyboard Protocol, which packs
+// unicode-key-code:shifted-key:base-layout-key into a single parameter
+// and modifiers:event-type into another.
+
+@(test)
+test_csi_subparams_kitty_press_event :: proc(t: ^testing.T) {
+	// ESC [ 97:65:97 ; 3:1 u
+	// A realistic KKP press event for the 'a' key with Shift held:
+	//   param 0 = unicode-key-code:shifted-key:base-layout-key = 97:65:97
+	//   param 1 = modifiers:event-type = 3:1 (modifiers=3, event-type=1=press)
+	data := []u8{
+		0x1b, '[',
+		'9', '7', ':', '6', '5', ':', '9', '7',
+		';',
+		'3', ':', '1',
+		'u',
+	}
+	actions := feed(data)
+	defer delete(actions)
+
+	testing.expect(t, len(actions) == 1, "expected 1 CSI_Dispatch action")
+	csi, ok := actions[0].(CSI_Dispatch)
+	testing.expect(t, ok, "action should be CSI_Dispatch")
+	testing.expect(t, csi.final == 'u', "final should be 'u'")
+	testing.expect(t, csi.param_count == 2, "should have exactly 2 top-level parameters")
+
+	key_param := csi.params[0]
+	testing.expect(t, key_param.count == 3, "first parameter should have 3 sub-values")
+	testing.expect(t, key_param.values[0] == 97, "unicode-key-code should be 97 ('a')")
+	testing.expect(t, key_param.values[1] == 65, "shifted-key should be 65 ('A')")
+	testing.expect(t, key_param.values[2] == 97, "base-layout-key should be 97")
+
+	mod_param := csi.params[1]
+	testing.expect(t, mod_param.count == 2, "second parameter should have 2 sub-values")
+	testing.expect(t, mod_param.values[0] == 3, "modifiers should be 3")
+	testing.expect(t, mod_param.values[1] == 1, "event-type should be 1 (press)")
+}
+
+@(test)
+test_csi_subparams_release_event :: proc(t: ^testing.T) {
+	// ESC [ 97 ; 3:3 u  -- same key, but event-type = 3 (release).
+	// This is the concrete case Momentary Layer depends on: without
+	// distinguishing ':' from ';', event-type would end up merged into
+	// param_count instead of sitting inside param 1's sub-values.
+	data := []u8{0x1b, '[', '9', '7', ';', '3', ':', '3', 'u'}
+	actions := feed(data)
+	defer delete(actions)
+
+	csi, ok := actions[0].(CSI_Dispatch)
+	testing.expect(t, ok, "action should be CSI_Dispatch")
+	testing.expect(t, csi.param_count == 2, "should have exactly 2 top-level parameters")
+	testing.expect(t, csi.params[0].count == 1, "first parameter has no sub-values, just the key code")
+	testing.expect(t, param_value(csi.params[0]) == 97, "unicode-key-code should be 97")
+	testing.expect(t, csi.params[1].count == 2, "second parameter should have 2 sub-values")
+	testing.expect(t, csi.params[1].values[0] == 3, "modifiers should be 3")
+	testing.expect(t, csi.params[1].values[1] == 3, "event-type should be 3 (release)")
+}
+
+@(test)
+test_csi_subparams_do_not_leak_into_param_count :: proc(t: ^testing.T) {
+	// Regression test for the original bug: ':' must NOT behave like
+	// ';'. "1:2:3;4" should be 2 top-level params (with 3 and 1
+	// sub-values respectively), never 4 top-level params.
+	data := []u8{0x1b, '[', '1', ':', '2', ':', '3', ';', '4', 'm'}
+	actions := feed(data)
+	defer delete(actions)
+
+	csi, ok := actions[0].(CSI_Dispatch)
+	testing.expect(t, ok, "action should be CSI_Dispatch")
+	testing.expect(t, csi.param_count == 2, "colon must not inflate param_count")
+	testing.expect(t, csi.params[0].count == 3, "first parameter should have 3 sub-values")
+	testing.expect(t, csi.params[1].count == 1, "second parameter should have 1 sub-value")
+	testing.expect(t, param_value(csi.params[1]) == 4, "second parameter's value should be 4")
+}
+
+@(test)
+test_csi_empty_subparam_defaults_to_zero :: proc(t: ^testing.T) {
+	// ESC [ ; 5 u  -- an empty first parameter (nothing before the
+	// ';') should default to a single sub-value of 0, not be skipped.
+	data := []u8{0x1b, '[', ';', '5', 'u'}
+	actions := feed(data)
+	defer delete(actions)
+
+	csi, ok := actions[0].(CSI_Dispatch)
+	testing.expect(t, ok, "action should be CSI_Dispatch")
+	testing.expect(t, csi.param_count == 2, "should have 2 top-level parameters")
+	testing.expect(t, param_value(csi.params[0]) == 0, "empty leading parameter defaults to 0")
+	testing.expect(t, param_value(csi.params[1]) == 5, "second parameter should be 5")
+}
+
+@(test)
+test_dcs_colon_is_not_a_subparam_separator :: proc(t: ^testing.T) {
+	// Unlike CSI, DCS headers don't get sub-parameter support: a ':'
+	// where a param/intermediate/final byte was expected is malformed
+	// input and routes to DCS_Ignore, producing no action at all.
+	data := []u8{0x1b, 'P', '1', ':', '2', 'r', 'x', 0x1b, '\\'}
+	actions := feed(data)
+	defer delete(actions)
+
+	testing.expect(t, len(actions) == 0, "malformed DCS header should produce no actions")
 }
